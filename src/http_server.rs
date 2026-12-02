@@ -8,9 +8,9 @@ use std::time::Duration;
 use http_body_util::Full;
 use hyper::body::{Bytes, Incoming};
 use hyper::service::service_fn;
+use hyper::server::conn::http1;
 use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::{TokioExecutor, TokioIo};
-use hyper_util::server::conn::auto;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use regex::Regex;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast::Receiver;
@@ -30,6 +30,8 @@ const SCRAPE_TIMEOUT_HEADER: &str = "x-prometheus-scrape-timeout-seconds";
 const SCRAPE_BUDGET_MARGIN_SECS: f64 = 0.5;
 const MIN_SCRAPE_BUDGET_SECS: f64 = 1.0;
 const MAX_SCRAPE_BUDGET_SECS: f64 = 15.0;
+/// Max time for a client to send its complete request headers (slow-client / slowloris protection).
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 type HttpResponse = Response<Full<Bytes>>;
 
@@ -45,9 +47,13 @@ pub async fn run_server(config: Config, mut shutdown_channel: Receiver<bool>) {
         },
     };
 
-    // Serve connections (HTTP/1 and HTTP/2) until shutdown is signalled
+    // Serve HTTP/1.1 connections until shutdown is signalled. HTTP/2 is deliberately not offered:
+    // Prometheus scrapes over HTTP/1.1, and an unused protocol is only extra attack surface.
+    // The header read timeout (needs a timer) disconnects clients that send their request too slowly.
     let config = Arc::new(config);
-    let builder = Arc::new(auto::Builder::new(TokioExecutor::new()));
+    let mut builder = http1::Builder::new();
+    builder.timer(TokioTimer::new()).header_read_timeout(HEADER_READ_TIMEOUT);
+    let builder = Arc::new(builder);
     loop {
         let (stream, remote_addr) = tokio::select! {
             accepted = listener.accept() => match accepted {

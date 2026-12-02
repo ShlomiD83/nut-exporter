@@ -45,6 +45,15 @@ scrape_content=$(scrape) || fail "Scrape failed."
 # Validate result
 echo "$scrape_content" | grep -q '^nut_status{ups="alpha"} 1$' || fail "Scraped result contains errors."
 echo "$scrape_content" | grep -q '^nut_scrape_success 1$' || fail "Scrape not marked successful."
+
+# HTTP/2 is not offered: a client speaking HTTP/2 directly (prior knowledge) must not get an answer
+curl -s --http2-prior-knowledge -m 5 -o /dev/null "http://localhost:9995/" && fail "Server answered an HTTP/2 request."
+
+# Slow client: a request whose headers never complete must be cut off after ~10 s (header read timeout)
+start=$SECONDS
+timeout 20 bash -c 'exec 3<>/dev/tcp/127.0.0.1/9995; printf "GET / HTTP/1.1\r\nHost: test\r\n" >&3; cat <&3 >/dev/null'
+elapsed=$((SECONDS - start))
+(( elapsed >= 8 && elapsed <= 15 )) || fail "Slow client not disconnected after ~10 s (took ${elapsed}s)."
 echo "$scrape_content" | grep -q '^nut_watcher_up 1$' || fail "Watcher is not up."
 echo "$scrape_content" | grep -q '^nut_on_battery_events_total{ups="alpha"} 0$' || fail "Watcher counted an outage that didn't happen."
 
@@ -86,4 +95,4 @@ echo "$scrape_content" | grep -q '^nut_on_battery_events_total{ups="alpha"} ' ||
 echo "$scrape_content" | grep -q '^nut_energy_month_kwh{ups="alpha",' || fail "Energy history not reported while NUT was down."
 echo "$scrape_content" | grep -q '^nut_status{' && fail "UPS metrics present although NUT was down."
 
-echo "Success! (outage counted: ${seconds}s on battery; energy history $kwh_after kWh kept across restart; NUT-down state reported)"
+echo "Success! (HTTP/2 refused; slow client cut after ${elapsed}s; outage counted: ${seconds}s on battery; energy history $kwh_after kWh kept across restart; NUT-down state reported)"

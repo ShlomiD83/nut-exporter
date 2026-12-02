@@ -22,7 +22,7 @@ Fork of [HON95/prometheus-nut-exporter](https://github.com/HON95/prometheus-nut-
 Differences from upstream:
 
 - Updated to current dependencies (hyper 1.x via hyper-util, tokio 1.5x, env_logger 0.11); unused `chrono`/`url` dependencies removed.
-- HTTP server serves both HTTP/1.1 and HTTP/2.
+- HTTP server is HTTP/1.1 only (what Prometheus uses; no unused HTTP/2 attack surface) and disconnects clients that don't send their request headers within 10 s (slow-client protection).
 - Optional background watcher (`WATCH_TARGET`) that checks NUT every 2 s and counts switches to battery, so even a few-second power blip shows up.
 - Optional monthly energy history (`HISTORY_FILE`): kWh per calendar month saved to a small JSON file and shown as a *Monthly history* table, independent of Prometheus retention.
 - NUT queries time out instead of hanging, always within Prometheus' scrape timeout. If the NUT server can't be reached, the exporter still answers (HTTP 200) with `nut_scrape_success 0` instead of HTTP 503, so the dashboard can show *NUT unreachable*. Use `nut_scrape_success` rather than Prometheus' `up` to alert on an unreachable NUT server.
