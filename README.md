@@ -23,6 +23,7 @@ Differences from upstream:
 
 - Updated to current dependencies (hyper 1.x via hyper-util, tokio 1.5x, env_logger 0.11); unused `chrono`/`url` dependencies removed.
 - HTTP server is HTTP/1.1 only (what Prometheus uses; no unused HTTP/2 attack surface) and disconnects clients that don't send their request headers within 10 s (slow-client protection).
+- Only allowed NUT servers can be scraped (`ALLOWED_TARGETS`, by default the `WATCH_TARGET` server), so the exporter can't be used to probe other hosts and ports; simultaneous connections are capped (`MAX_CONNECTIONS`, default 16).
 - Optional background watcher (`WATCH_TARGET`) that checks NUT every 2 s and counts switches to battery, so even a few-second power blip shows up.
 - Optional monthly energy history (`HISTORY_FILE`): kWh per calendar month saved to a small JSON file and shown as a *Monthly history* table, independent of Prometheus retention.
 - NUT queries time out instead of hanging, always within Prometheus' scrape timeout. If the NUT server can't be reached, the exporter still answers (HTTP 200) with `nut_scrape_success 0` instead of HTTP 503, so the dashboard can show *NUT unreachable*. Use `nut_scrape_success` rather than Prometheus' `up` to alert on an unreachable NUT server.
@@ -198,6 +199,8 @@ Use `latest` for the newest build, or a date tag (e.g. `2026-11-18`) to pin a sp
 - `WATCH_TARGET` (not set by default): NUT server(s) to check every 2 seconds in the background for switches to battery, e.g. `192.168.1.10:3493` (comma-separated for several). Enables the `nut_watcher_up`, `nut_on_battery_events_total`, `nut_on_battery_seconds_total` and `nut_last_on_battery_timestamp_seconds` metrics, so short outages are counted even when they fall between Prometheus scrapes. Use the same address as the `target` in your Prometheus config.
 - `HISTORY_FILE` (not set by default): JSON file for the monthly energy history, e.g. `/data/history.json` on a mounted, writable folder. Needs `WATCH_TARGET` and a UPS that reports `ups.realpower`. The exporter adds up kWh per calendar month from the 2-second readings, saves the file every minute and on shutdown, and exports every stored month as `nut_energy_month_kwh` / `nut_energy_month_seconds`, so the history doesn't depend on Prometheus retention. Gaps longer than 30 s (exporter or NUT down) aren't counted.
 - `TZ` (defaults to UTC): time zone for the month boundaries of the energy history, e.g. `Asia/Jerusalem` (the time zone database is built in).
+- `ALLOWED_TARGETS` (defaults to the `WATCH_TARGET` server(s)): comma-separated NUT servers (`host[:port]`) that `?target=` may point at; anything else gets HTTP 403 without a connection attempt. Use exactly the address your Prometheus config uses as the target (a hostname and its IP address count as different targets). `*` allows any target. If neither `ALLOWED_TARGETS` nor `WATCH_TARGET` is set, any target is allowed (with a warning in the log), as in upstream.
+- `MAX_CONNECTIONS` (defaults to `16`): maximum simultaneous HTTP connections; further connections are closed immediately. Prometheus needs one per scrape.
 - `PRINT_METRICS_AND_EXIT` (defaults to `false`): Print a Markdown-formatted table consisting of all metrics and then immediately exit. Used mainly for generating documentation.
 
 ## Metrics

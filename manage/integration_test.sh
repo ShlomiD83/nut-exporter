@@ -13,7 +13,8 @@ mock_pid=$!
 # Start exporter, with the background watcher polling the mock and the monthly energy history enabled
 cargo build --quiet || exit 1
 function start_exporter {
-    WATCH_TARGET=localhost:3493 HISTORY_FILE="$history_file" target/debug/prometheus-nut-exporter &>/dev/null &
+    # WATCH_TARGET also becomes the default allowlist; a low connection limit keeps that test quick
+    WATCH_TARGET=localhost:3493 HISTORY_FILE="$history_file" MAX_CONNECTIONS=4 target/debug/prometheus-nut-exporter &>/dev/null &
     exporter_pid=$!
 }
 start_exporter
@@ -54,6 +55,30 @@ start=$SECONDS
 timeout 20 bash -c 'exec 3<>/dev/tcp/127.0.0.1/9995; printf "GET / HTTP/1.1\r\nHost: test\r\n" >&3; cat <&3 >/dev/null'
 elapsed=$((SECONDS - start))
 (( elapsed >= 8 && elapsed <= 15 )) || fail "Slow client not disconnected after ~10 s (took ${elapsed}s)."
+
+# Allowlist: a target that isn't allowed is refused (403) and never contacted.
+# A trap listener on that port records any connection attempt.
+trap_file="$(mktemp)"
+python3 -c 'import socket, sys
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 3999)); s.listen(); s.accept()
+open(sys.argv[1], "w").write("connected")' "$trap_file" &>/dev/null &
+trap_pid=$!
+sleep 0.5
+code=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:9995/nut?target=127.0.0.1:3999")
+sleep 1
+kill $trap_pid &>/dev/null; wait $trap_pid 2>/dev/null
+[[ "$code" == "403" ]] || fail "Target outside the allowlist not refused (HTTP $code)."
+[[ -s "$trap_file" ]] && fail "Exporter connected to a target that is not allowed."
+rm -f "$trap_file"
+
+# Connection limit (4 in this test): with 4 connections held open, a 5th is closed; after release it works again
+exec 5<>/dev/tcp/127.0.0.1/9995 6<>/dev/tcp/127.0.0.1/9995 7<>/dev/tcp/127.0.0.1/9995 8<>/dev/tcp/127.0.0.1/9995
+sleep 0.5
+curl -s -m 5 -o /dev/null "http://localhost:9995/" && fail "Connection over the limit was served."
+exec 5>&- 6>&- 7>&- 8>&-
+sleep 0.5
+curl -sf -m 5 -o /dev/null "http://localhost:9995/" || fail "Server not usable after connections were released."
 echo "$scrape_content" | grep -q '^nut_watcher_up 1$' || fail "Watcher is not up."
 echo "$scrape_content" | grep -q '^nut_on_battery_events_total{ups="alpha"} 0$' || fail "Watcher counted an outage that didn't happen."
 
@@ -95,4 +120,4 @@ echo "$scrape_content" | grep -q '^nut_on_battery_events_total{ups="alpha"} ' ||
 echo "$scrape_content" | grep -q '^nut_energy_month_kwh{ups="alpha",' || fail "Energy history not reported while NUT was down."
 echo "$scrape_content" | grep -q '^nut_status{' && fail "UPS metrics present although NUT was down."
 
-echo "Success! (HTTP/2 refused; slow client cut after ${elapsed}s; outage counted: ${seconds}s on battery; energy history $kwh_after kWh kept across restart; NUT-down state reported)"
+echo "Success! (HTTP/2 refused; slow client cut after ${elapsed}s; disallowed target refused, not contacted; connection limit enforced; outage counted: ${seconds}s on battery; energy history $kwh_after kWh kept across restart; NUT-down state reported)"

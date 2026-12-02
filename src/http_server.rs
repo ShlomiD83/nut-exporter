@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
@@ -14,6 +14,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use regex::Regex;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast::Receiver;
+use tokio::sync::Semaphore;
 
 use crate::meta::{APP_NAME, APP_AUTHOR, APP_VERSION};
 use crate::common::ErrorResult;
@@ -50,10 +51,19 @@ pub async fn run_server(config: Config, mut shutdown_channel: Receiver<bool>) {
     // Serve HTTP/1.1 connections until shutdown is signalled. HTTP/2 is deliberately not offered:
     // Prometheus scrapes over HTTP/1.1, and an unused protocol is only extra attack surface.
     // The header read timeout (needs a timer) disconnects clients that send their request too slowly.
-    let config = Arc::new(config);
+    let max_connections = config.max_connections;
+    let allowlist = build_allowlist(&config);
+    let state = Arc::new(ServerState { config, allowlist });
     let mut builder = http1::Builder::new();
     builder.timer(TokioTimer::new()).header_read_timeout(HEADER_READ_TIMEOUT);
     let builder = Arc::new(builder);
+
+    // Cap simultaneous connections, so a flood of requests can't pile up connections to the NUT server.
+    // Connections over the limit are closed immediately.
+    let connection_slots = Arc::new(Semaphore::new(max_connections));
+    let mut limit_reached = false;
+    log::info!("Accepting up to {} simultaneous connections", max_connections);
+
     loop {
         let (stream, remote_addr) = tokio::select! {
             accepted = listener.accept() => match accepted {
@@ -66,12 +76,32 @@ pub async fn run_server(config: Config, mut shutdown_channel: Receiver<bool>) {
             _ = shutdown_channel.recv() => break,
         };
 
-        let config = config.clone();
+        let permit = match connection_slots.clone().try_acquire_owned() {
+            Ok(permit) => {
+                if limit_reached {
+                    log::info!("Below the connection limit again");
+                    limit_reached = false;
+                }
+                permit
+            },
+            Err(_) => {
+                // Log once per burst, not for every rejected connection
+                if !limit_reached {
+                    log::warn!("Connection limit ({}) reached; closing new connections (latest from {})", max_connections, remote_addr);
+                    limit_reached = true;
+                }
+                drop(stream);
+                continue;
+            },
+        };
+
+        let state = state.clone();
         let builder = builder.clone();
         tokio::spawn(async move {
+            let _permit = permit; // released when the connection ends
             let service = service_fn(move |request: Request<Incoming>| {
-                let config = config.clone();
-                async move { entrypoint(&config, request, remote_addr).await }
+                let state = state.clone();
+                async move { entrypoint(&state, request, remote_addr).await }
             });
             if let Err(err) = builder.serve_connection(TokioIo::new(stream), service).await {
                 log::debug!("Server connection error: {}", err);
@@ -80,7 +110,43 @@ pub async fn run_server(config: Config, mut shutdown_channel: Receiver<bool>) {
     }
 }
 
-async fn entrypoint(config: &Config, request: Request<Incoming>, remote_addr: SocketAddr) -> Result<HttpResponse, Infallible> {
+struct ServerState {
+    config: Config,
+    /// NUT servers that `?target=` may point at ("host:port"); None = any target.
+    allowlist: Option<HashSet<String>>,
+}
+
+/// Decide which targets may be scraped: ALLOWED_TARGETS if set ("*" = any), otherwise the WATCH_TARGET
+/// servers, otherwise any (with a warning, for compatibility with setups that don't set either).
+fn build_allowlist(config: &Config) -> Option<HashSet<String>> {
+    let (entries, source) = match &config.allowed_targets {
+        Some(entries) if entries.iter().any(|entry| entry == "*") => {
+            log::warn!("ALLOWED_TARGETS=*: any target may be scraped");
+            return None;
+        },
+        Some(entries) => (entries, "ALLOWED_TARGETS"),
+        None if !config.watch_targets.is_empty() => (&config.watch_targets, "WATCH_TARGET"),
+        None => {
+            log::warn!("Any target may be scraped because neither ALLOWED_TARGETS nor WATCH_TARGET is set; set ALLOWED_TARGETS to your NUT server(s).");
+            return None;
+        },
+    };
+    let allowed: HashSet<String> = entries.iter().filter_map(|entry| match normalize_target(entry) {
+        Ok(target) => Some(target),
+        Err(err) => {
+            log::error!("Ignoring {} entry: {}", source, err);
+            None
+        },
+    }).collect();
+    let mut listed: Vec<&String> = allowed.iter().collect();
+    listed.sort();
+    // An empty list (all entries invalid) allows nothing: fail closed
+    log::info!("Allowed targets (from {}): {}", source, if listed.is_empty() { "none".to_owned() } else { listed.iter().map(|t| t.as_str()).collect::<Vec<_>>().join(", ") });
+    Some(allowed)
+}
+
+async fn entrypoint(state: &ServerState, request: Request<Incoming>, remote_addr: SocketAddr) -> Result<HttpResponse, Infallible> {
+    let config = &state.config;
     log::trace!("HTTP request from: {}", remote_addr);
     log::trace!("HTTP request URL: {}", request.uri().path());
 
@@ -97,7 +163,7 @@ async fn entrypoint(config: &Config, request: Request<Incoming>, remote_addr: So
             let query = request.uri().query();
             let accept = request.headers().get("accept").and_then(|value| value.to_str().ok());
             let budget = scrape_budget(request.headers().get(SCRAPE_TIMEOUT_HEADER).and_then(|value| value.to_str().ok()));
-            endpoint_metrics(config, query, accept, budget).await
+            endpoint_metrics(config, state.allowlist.as_ref(), query, accept, budget).await
         } else {
             endpoint_method_not_allowed()
         }
@@ -144,13 +210,22 @@ fn scrape_budget(prometheus_timeout: Option<&str>) -> Duration {
     Duration::from_secs_f64(seconds.clamp(MIN_SCRAPE_BUDGET_SECS, MAX_SCRAPE_BUDGET_SECS))
 }
 
-async fn endpoint_metrics(config: &Config, query: Option<&str>, accept: Option<&str>, budget: Duration) -> HttpResponse {
+async fn endpoint_metrics(config: &Config, allowlist: Option<&HashSet<String>>, query: Option<&str>, accept: Option<&str>, budget: Duration) -> HttpResponse {
     // Check for and parse target
     let usage_message = format!("Usage: {}?target=<target>", config.http_path);
     let target = match parse_target(query) {
         Ok(target) => target,
         Err(err) => return response(StatusCode::BAD_REQUEST, format!("{}\n\n{}", err, usage_message)),
     };
+
+    // Only contact allowed NUT servers; otherwise anyone reaching the exporter could make it open
+    // connections to arbitrary hosts and ports (port scanning through the exporter).
+    if let Some(allowed) = allowlist {
+        if !allowed.contains(&target) {
+            log::warn!("Refused scrape of target {} (not in the allowed targets)", target);
+            return response(StatusCode::FORBIDDEN, format!("Target {} is not allowed (see ALLOWED_TARGETS).\n", target));
+        }
+    }
 
     // Try to scrape NUT server. On failure, still answer (with nut_scrape_success 0) so Prometheus keeps the
     // exporter and watcher metrics instead of discarding the whole scrape.
@@ -208,4 +283,52 @@ pub fn normalize_target(target_raw: &str) -> ErrorResult<String> {
     };
 
     Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    fn config(allowed: Option<&[&str]>, watch: &[&str]) -> Config {
+        Config {
+            http_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            http_port: 9995,
+            http_path: "/nut".to_owned(),
+            print_metrics_and_exit: false,
+            watch_targets: watch.iter().map(|s| (*s).to_owned()).collect(),
+            history_file: None,
+            allowed_targets: allowed.map(|list| list.iter().map(|s| (*s).to_owned()).collect()),
+            max_connections: 16,
+        }
+    }
+
+    fn set(items: &[&str]) -> Option<HashSet<String>> {
+        Some(items.iter().map(|s| (*s).to_owned()).collect())
+    }
+
+    #[test]
+    fn allowlist_from_allowed_targets_adds_default_port() {
+        assert_eq!(build_allowlist(&config(Some(&["192.168.2.130", "nut:3494"]), &[])), set(&["192.168.2.130:3493", "nut:3494"]));
+    }
+
+    #[test]
+    fn allowlist_star_allows_any_target() {
+        assert_eq!(build_allowlist(&config(Some(&["*"]), &["nut:3493"])), None);
+    }
+
+    #[test]
+    fn allowlist_defaults_to_watch_targets() {
+        assert_eq!(build_allowlist(&config(None, &["nut"])), set(&["nut:3493"]));
+    }
+
+    #[test]
+    fn allowlist_without_settings_allows_any_target() {
+        assert_eq!(build_allowlist(&config(None, &[])), None);
+    }
+
+    #[test]
+    fn allowlist_with_only_invalid_entries_allows_nothing() {
+        assert_eq!(build_allowlist(&config(Some(&["host:port:extra"]), &[])), set(&[]));
+    }
 }

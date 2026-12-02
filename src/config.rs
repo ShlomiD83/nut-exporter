@@ -10,6 +10,10 @@ pub struct Config {
     pub watch_targets: Vec<String>,
     /// JSON file for the monthly energy history (needs WATCH_TARGET).
     pub history_file: Option<String>,
+    /// ALLOWED_TARGETS as given: None = not set, Some(["*"]) = any target, otherwise "host[:port]" entries.
+    pub allowed_targets: Option<Vec<String>>,
+    /// Max simultaneous HTTP connections; further connections are closed immediately.
+    pub max_connections: usize,
 }
 
 impl Config {
@@ -20,6 +24,7 @@ impl Config {
     const DEFAULT_HTTP_PORT: u16 = 9995;
     const DEFAULT_HTTP_PATH: &'static str = "/nut";
     const DEFAULT_PRINT_METRICS_AND_EXIT: bool = false;
+    const DEFAULT_MAX_CONNECTIONS: usize = 16;
 }
 
 pub fn read_config() -> Config {
@@ -30,6 +35,8 @@ pub fn read_config() -> Config {
         print_metrics_and_exit: Config::DEFAULT_PRINT_METRICS_AND_EXIT,
         watch_targets: Vec::new(),
         history_file: None,
+        allowed_targets: None,
+        max_connections: Config::DEFAULT_MAX_CONNECTIONS,
     };
 
     if let Ok(http_address_str) = std::env::var("HTTP_ADDRESS") {
@@ -59,6 +66,18 @@ pub fn read_config() -> Config {
     if let Ok(history_file) = std::env::var("HISTORY_FILE") {
         if !history_file.trim().is_empty() {
             config.history_file = Some(history_file.trim().to_owned());
+        }
+    }
+    if let Ok(allowed_targets_str) = std::env::var("ALLOWED_TARGETS") {
+        let entries: Vec<String> = allowed_targets_str.split(',').map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).collect();
+        if !entries.is_empty() {
+            config.allowed_targets = Some(entries);
+        }
+    }
+    if let Ok(max_connections_str) = std::env::var("MAX_CONNECTIONS") {
+        match max_connections_str.trim().parse::<usize>() {
+            Ok(max_connections) if max_connections > 0 => config.max_connections = max_connections,
+            _ => log::warn!("Ignoring invalid MAX_CONNECTIONS {:?}; using {}", max_connections_str, config.max_connections),
         }
     }
 
