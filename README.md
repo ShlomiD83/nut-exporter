@@ -182,7 +182,7 @@ To keep your values, save the dashboard with **Update default variable values** 
 
 The *Power*, *Energy*, *Cost* and *Monthly history* panels need a UPS that reports `ups.realpower`; the outage panels work with any UPS (`ups.status`).
 
-**Catching short power blips:** Prometheus only scrapes every 15–60 s, so an outage of a few seconds can fall between two scrapes. Set `WATCH_TARGET` on the exporter (see below) and it checks NUT every 2 s on its own; the *Outages* and *Time on battery* panels and the red *On battery* markers on the graphs then include even short blips. The *Watcher* card shows **OK** while it works, **Failing** if it can't reach NUT, and **Off** when `WATCH_TARGET` isn't set.
+**Catching short power blips:** Prometheus only scrapes every 15–60 s, so an outage of a few seconds can fall between two scrapes. Set `WATCH_TARGET` on the exporter (see below) and it checks NUT every 2 s on its own; the *Outages*, *Time on battery* and *Power source* panels then include even short blips. The *Watcher* card shows **OK** while it works, **Failing** if it can't reach NUT, and **Off** when `WATCH_TARGET` isn't set.
 
 ## Configuration
 

@@ -67,21 +67,6 @@
         "iconColor": "rgba(0, 211, 255, 1)",
         "name": "Annotations & Alerts",
         "type": "dashboard"
-      },
-      {
-        "name": "On battery",
-        "datasource": {
-          "type": "prometheus",
-          "uid": "${DS_PROMETHEUS}"
-        },
-        "enable": true,
-        "hide": false,
-        "iconColor": "red",
-        "expr": "sum by (ups) (increase(nut_on_battery_events_total{ups=~\"${ups:pipe}\"}[2m])) > 0",
-        "step": "1m",
-        "titleFormat": "On battery",
-        "textFormat": "{{ups}} switched to battery",
-        "tagKeys": "ups"
       }
     ]
   },
@@ -829,7 +814,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "refId": "A",
-          "expr": "max by (ups) (nut_ups_status{ups=~\"${ups:pipe}\", status=\"OB\"})",
+          "expr": "max by (ups) (max_over_time(nut_ups_status{ups=~\"${ups:pipe}\", status=\"OB\"}[$__interval]) or clamp_max(nut_on_battery_events_total{ups=~\"${ups:pipe}\"} - nut_on_battery_events_total{ups=~\"${ups:pipe}\"} offset $__interval, 1))",
           "legendFormat": "{{ups}}",
           "instant": false,
           "range": true
