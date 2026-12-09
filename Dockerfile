@@ -5,7 +5,7 @@ ARG APP_UID=5000
 
 ## Builder stage (runs natively on the build host and cross-compiles a static musl binary)
 # Rust + Alpine versions are pinned in this tag so Dependabot can bump them.
-FROM --platform=$BUILDPLATFORM rust:1.100.0-alpine3.24 AS builder
+FROM --platform=$BUILDPLATFORM rust:1.100.1-alpine3.24 AS builder
 WORKDIR /app
 
 # Pick the Rust target for the requested platform
