@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Target allowlist (`ALLOWED_TARGETS`, default: the `WATCH_TARGET` server): other `?target=` values get HTTP 403 without a connection attempt, so the exporter can't be used to probe other hosts/ports. Simultaneous connections capped by `MAX_CONNECTIONS` (default 16).
 - HTTP server is HTTP/1.1 only (HTTP/2 removed: unused by Prometheus, extra attack surface) and has a 10 s request-header timeout against slow clients; 12 fewer crates, image ~10% smaller.
+- Updated `serde_json` to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659) and replaced yanked `serde` 1.0.229 / `pin-project-lite` 0.2.17. `serde_json` only reads the local `HISTORY_FILE`.
 
 ## [1.2.1] - 2022-08-03
 
