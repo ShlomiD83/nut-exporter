@@ -1,5 +1,6 @@
 mod common;
 mod config;
+mod healthcheck;
 mod history;
 mod http_server;
 mod meta;
@@ -13,6 +14,11 @@ use tokio::sync::broadcast;
 
 #[tokio::main]
 async fn main() {
+    // `--healthcheck` (Docker HEALTHCHECK): probe the running exporter and exit, without starting anything
+    if std::env::args().skip(1).any(|arg| arg == "--healthcheck") {
+        std::process::exit(healthcheck::run(&config::read_config()));
+    }
+
     // Setup logger
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(config::Config::DEFAULT_LOG_LEVEL)).init();
 

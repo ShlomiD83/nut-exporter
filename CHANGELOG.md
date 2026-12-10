@@ -6,8 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-10
+
 ### Added
 
+- Built-in Docker health check: `prometheus-nut-exporter --healthcheck` probes the running exporter, and the image declares a `HEALTHCHECK` (every 30 s), so `docker ps`/compose show healthy or unhealthy.
+- Versioned releases: pushing a `vX.Y.Z` tag publishes images tagged `X.Y.Z`, `X.Y`, `X` and `latest`, with the version shown in `nut_exporter_info`.
 - Weekly CVE check workflow: Trivy scan of the published image and `cargo audit` of `Cargo.lock`; rebuilds and republishes when the repo already has the fix. The binary is built with cargo-auditable so scanners can see its Rust crates.
 - Monthly energy history (`HISTORY_FILE`, `TZ`): kWh per calendar month (in the configured time zone) from the watcher's readings, saved to a JSON file and exported as `nut_energy_month_kwh` / `nut_energy_month_seconds`; *Monthly history* table on the dashboard. Unit tests (`cargo test`) now run in CI.
 - Optional background watcher (`WATCH_TARGET`): checks NUT every 2 s and exposes `nut_on_battery_events_total`, `nut_on_battery_seconds_total` `nut_last_on_battery_timestamp_seconds` and `nut_watcher_up` (a Watcher card on the dashboards), so outages shorter than the Prometheus scrape interval are counted.
@@ -23,8 +27,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Docker image is now `FROM scratch` with a static musl binary, published as `romekd/prometheus-nut-exporter` (`latest` + date tag, amd64 + arm64).
 - Smaller binary: full symbol stripping, LTO and a single codegen unit (amd64 image ~7.4 MB -> ~4.3 MB).
 - Builder stage uses the official `rust:<version>-alpine` image, so Dependabot keeps Rust and Alpine up to date.
-
-### Deprecated
 
 ### Removed
 

@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: ["**"]
+    # Release tags (v2.0.0) publish version tags 2.0.0, 2.0, 2 and latest
+    tags: ["v*.*.*"]
   pull_request:
   workflow_dispatch: {}
   # Called by the weekly CVE check (cve-check.yml) to test, rebuild and publish the image
@@ -99,8 +101,17 @@ jobs:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
           IS_DEFAULT_BRANCH: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+          REF: ${{ github.ref }}
         run: |
           DATE="$(date -u +%Y-%m-%d)"
+
+          # Release tag vX.Y.Z: always build and publish X.Y.Z, X.Y, X and latest
+          VERSION=""
+          if [[ "$EVENT" == "push" && "$REF" =~ ^refs/tags/v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            VERSION="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+            MINOR="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+            MAJOR="${BASH_REMATCH[1]}"
+          fi
 
           # Only files that end up in the image trigger a new image.
           # Manual runs (workflow_dispatch) always rebuild; PRs always test the build.
@@ -121,16 +132,35 @@ jobs:
           if [[ "$ON_MAIN" == "true" && "$IMAGE_CHANGED" == "true" ]]; then
             PUBLISH=true
           fi
+          if [[ -n "$VERSION" ]]; then
+            IMAGE_CHANGED=true
+            [[ "$HAS_TOKEN" == "true" ]] && PUBLISH=true
+          fi
+
+          # Image tags (both registries) and the version shown in nut_exporter_info
+          if [[ -n "$VERSION" ]]; then
+            APP_VERSION="$VERSION"
+            TAG_LIST="$VERSION $MINOR $MAJOR latest"
+          else
+            APP_VERSION="$DATE"
+            TAG_LIST="latest $DATE"
+          fi
 
           {
-            echo "date=$DATE"
+            echo "app_version=$APP_VERSION"
+            echo "tags<<EOF"
+            for t in $TAG_LIST; do
+              echo "$DOCKER_REPO:$t"
+              echo "$GHCR_REPO:$t"
+            done
+            echo "EOF"
             echo "build=$IMAGE_CHANGED"
             echo "on_main=$ON_MAIN"
             echo "publish=$PUBLISH"
           } >> "$GITHUB_OUTPUT"
           {
             echo "Image inputs changed: $IMAGE_CHANGED"
-            echo "Publish to Docker Hub and GHCR: $PUBLISH (tags: latest, $DATE)"
+            echo "Publish to Docker Hub and GHCR: $PUBLISH (tags: ${TAG_LIST// /, })"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set up Docker Buildx
@@ -159,19 +189,15 @@ jobs:
           context: .
           platforms: ${{ env.DOCKER_PLATFORMS }}
           build-args: |
-            APP_VERSION=${{ steps.meta.outputs.date }}
-          tags: |
-            ${{ env.DOCKER_REPO }}:latest
-            ${{ env.DOCKER_REPO }}:${{ steps.meta.outputs.date }}
-            ${{ env.GHCR_REPO }}:latest
-            ${{ env.GHCR_REPO }}:${{ steps.meta.outputs.date }}
+            APP_VERSION=${{ steps.meta.outputs.app_version }}
+          tags: ${{ steps.meta.outputs.tags }}
           # Links the GHCR package to this repo and fills in its description
           labels: |
             org.opencontainers.image.title=Prometheus NUT Exporter
             org.opencontainers.image.description=Prometheus exporter for Network UPS Tools (NUT), based on HON95's project.
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.licenses=GPL-3.0-only
-            org.opencontainers.image.version=${{ steps.meta.outputs.date }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.app_version }}
             org.opencontainers.image.revision=${{ github.sha }}
           annotations: |
             index:org.opencontainers.image.description=Prometheus exporter for Network UPS Tools (NUT), based on HON95's project.

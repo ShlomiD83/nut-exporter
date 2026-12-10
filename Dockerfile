@@ -48,4 +48,7 @@ ARG APP_UID
 COPY --from=builder --chown=${APP_UID}:${APP_GID} /app/prometheus-nut-exporter ./
 
 USER ${APP_UID}:${APP_GID}
+# No shell or curl in the image: the binary checks its own HTTP server (exit 0 = healthy)
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["/app/prometheus-nut-exporter", "--healthcheck"]
 ENTRYPOINT ["./prometheus-nut-exporter"]

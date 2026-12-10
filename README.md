@@ -28,6 +28,8 @@ Differences from upstream:
 - Optional monthly energy history (`HISTORY_FILE`): kWh per calendar month saved to a small JSON file and shown as a *Monthly history* table, independent of Prometheus retention.
 - NUT queries time out instead of hanging, always within Prometheus' scrape timeout. If the NUT server can't be reached, the exporter still answers (HTTP 200) with `nut_scrape_success 0` instead of HTTP 503, so the dashboard can show *NUT unreachable*. Use `nut_scrape_success` rather than Prometheus' `up` to alert on an unreachable NUT server.
 - Fully static musl binary in a `FROM scratch` image (no OS layer), running as UID/GID 5000.
+- Built-in Docker health check (`--healthcheck`), so `docker ps` and compose show the container as healthy/unhealthy even though the image has no shell or curl.
+- Versioned releases (`2.0.0`, `2.0`, `2`) besides `latest`.
 - Image tags: `latest` and a build date tag (`YYYY-MM-DD`), multi-arch for `linux/amd64` and `linux/arm64`. A new image is published only when the code, Cargo files or Dockerfile change (or on a manual CI run); README-only changes just update the Docker Hub description.
 - CI runs unit tests, clippy, an integration test against a mock NUT server, and `cargo audit` (RustSec advisories) on every push.
 - **Weekly CVE check** (Mondays): Trivy scans the published image (amd64 + arm64) and `cargo audit` checks `Cargo.lock`. The binary is built with [cargo-auditable](https://github.com/rust-secure-code/cargo-auditable), so scanners can see the exact Rust crates inside the `scratch` image. If the image has fixable vulnerabilities that the repo already fixes, it is rebuilt and published; if `Cargo.lock` itself still needs an update, the run fails and GitHub emails you.
@@ -90,6 +92,8 @@ services:
 ```
 
 The image is a single static binary on `scratch` (no shell, no OS), so it runs fine as a non-root user with a read-only filesystem and no Linux capabilities; the only writable place it needs is the history folder (leave out `HISTORY_FILE`, `TZ` and `volumes` if you don't want the monthly history). It needs only a few MB of memory; the limits above leave plenty of headroom.
+
+The image has a built-in health check: every 30 s Docker runs `prometheus-nut-exporter --healthcheck`, which asks the exporter for its home page on its own port (`HTTP_ADDRESS`/`HTTP_PORT`) and marks the container *unhealthy* after 3 failures. It only checks that the exporter answers, not the UPS, so an unreachable NUT server doesn't make it unhealthy (see `nut_scrape_success` for that). Nothing needs to be configured; `docker ps` shows the status.
 
 ### Prometheus
 
@@ -188,7 +192,10 @@ The *Power*, *Energy*, *Cost* and *Monthly history* panels need a UPS that repor
 
 ### Docker Image Versions
 
-Use `latest` for the newest build, or a date tag (e.g. `2026-11-18`) to pin a specific build. Images are multi-arch (`linux/amd64`, `linux/arm64`); Docker pulls the right one automatically. Both `romekd/prometheus-nut-exporter` and `ghcr.io/shlomid83/nut-exporter` carry the same tags.
+- `2.0.0` (exact release), `2.0` (patch updates) or `2` (minor and patch updates): published from [releases](https://github.com/ShlomiD83/nut-exporter/releases). Pin one of these to update on your own schedule and roll back by changing the tag.
+- `latest`: the newest build from `main`, including the weekly security rebuilds. Each such build also gets a date tag (e.g. `2026-12-10`).
+
+Images are multi-arch (`linux/amd64`, `linux/arm64`); Docker pulls the right one automatically. Both `romekd/prometheus-nut-exporter` and `ghcr.io/shlomid83/nut-exporter` carry the same tags.
 
 ### Environment Variables
 

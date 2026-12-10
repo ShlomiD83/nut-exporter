@@ -120,4 +120,9 @@ echo "$scrape_content" | grep -q '^nut_on_battery_events_total{ups="alpha"} ' ||
 echo "$scrape_content" | grep -q '^nut_energy_month_kwh{ups="alpha",' || fail "Energy history not reported while NUT was down."
 echo "$scrape_content" | grep -q '^nut_status{' && fail "UPS metrics present although NUT was down."
 
-echo "Success! (HTTP/2 refused; slow client cut after ${elapsed}s; disallowed target refused, not contacted; connection limit enforced; outage counted: ${seconds}s on battery; energy history $kwh_after kWh kept across restart; NUT-down state reported)"
+# Health check (Docker HEALTHCHECK): healthy while the exporter answers, even with NUT down; unhealthy once it stops
+target/debug/prometheus-nut-exporter --healthcheck || fail "Health check failed while the exporter was running."
+kill -9 $exporter_pid &>/dev/null; wait $exporter_pid 2>/dev/null
+target/debug/prometheus-nut-exporter --healthcheck 2>/dev/null && fail "Health check passed although the exporter was stopped."
+
+echo "Success! (HTTP/2 refused; slow client cut after ${elapsed}s; disallowed target refused, not contacted; connection limit enforced; outage counted: ${seconds}s on battery; energy history $kwh_after kWh kept across restart; NUT-down state reported; health check OK)"
